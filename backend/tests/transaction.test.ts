@@ -1,0 +1,691 @@
+import request from 'supertest';
+import app from '../src/app.js';
+import { cleanDB } from '../src/utils/resetDB.js';
+import { createTables } from '../src/utils/createTables.js';
+import { createUser, getAccountById } from './testHelper.js';
+import { UserData, UserWithTokenAndAccount } from '../src/models/user/userInterfaces.js';
+import { AccountData } from '../src/models/accounts/accountInterface.js';
+
+type UserRole = 'user' | 'admin';
+
+interface CreateUserBefore {
+    name: string,
+    email: string,
+    password: string,
+    role: UserRole,
+    initialBalance?: number,
+}
+
+interface DepositRequest {
+    amount: number,
+    idempotencyKey: string,
+}
+
+interface InvalidDepositRequest {
+    amount: unknown,
+    idempotencyKey: string,
+    expected?: number,
+}
+
+interface ValidTransferenceRequest {
+    fromIndex: number,
+    toIndex: number,
+    amount: number,
+    idempotencyKey: string,
+}
+
+interface InvalidTransferenceRequest {
+    fromIndex: number,
+    toIndex: number,
+    amount: unknown,
+    idempotencyKey?: string,
+    expected: number,
+}
+
+
+interface ValidUser extends CreateUserBefore {
+    expectedBalanceAfterTransaction: number,
+}
+
+interface ValidDeposit {
+    caseName: string,
+    userToCreate: CreateUserBefore,
+    requests: DepositRequest[],
+    expectedBalance: number,
+}
+
+interface InvalidDeposit {
+    caseName: string,
+    userToCreate?: CreateUserBefore,
+    requests?: InvalidDepositRequest[],
+    validRequests: number,
+    invalidRequests: number,
+}
+
+interface ValidTransference {
+    caseName: string,
+    usersToCreate: ValidUser[],
+    requests: ValidTransferenceRequest[],
+    validRequests: number,
+    invalidRequests: number,
+}
+
+interface InvalidTransference {
+    caseName: string,
+    usersToCreate?: CreateUserBefore[],
+    requests: InvalidTransferenceRequest[],
+}
+
+const prefix = '/api/transaction';
+
+describe('transactions', () => {
+    beforeAll(async() => {
+        await createTables();
+    });
+
+    describe('POST /deposit', () => {
+        beforeEach(async() => {
+            await cleanDB();
+        });
+
+        const validTestCases: ValidDeposit[] = [
+            {
+                caseName: 'Deposit 500',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: Array.from({ length: 2 }, (_, i) => ({
+                    amount: 250,
+                    idempotencyKey: `key-${i}`,
+                })),
+                expectedBalance: 500,
+            },
+            {
+                caseName: 'Deposit 1000',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: Array.from({ length: 10 }, (_, i) => ({
+                    amount: 100,
+                    idempotencyKey: `key-${i}`,
+                })),
+                expectedBalance: 1000,
+            },
+            {
+                caseName: '2 deposits with same idempotency key: only one deposit should be done',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: Array.from({ length: 2 }, () => ({
+                    amount: 100,
+                    idempotencyKey: 'id-key',
+                })),
+                expectedBalance: 100,
+            },
+        ];
+
+        it.each(validTestCases)('$caseName', async({
+            userToCreate,
+            requests,
+            expectedBalance,
+        }) => {
+            const user: UserWithTokenAndAccount = await createUser(userToCreate);
+            const req = [];
+
+            for (let i = 0; i < requests.length; i++){
+                req[i] = request(app)
+                    .post(`${prefix}/deposit`)
+                    .set('Authorization', `Bearer ${user.token}`)
+                    .send({ amount: requests[i].amount});
+
+                const idempotencyKey = requests[i].idempotencyKey;
+                
+                if (idempotencyKey){
+                    req[i] = req[i].set('Idempotency-key', `${idempotencyKey}`);
+                }
+            }
+
+            const responses = await Promise.all(req);
+
+            const account: AccountData | null = await getAccountById(user.account.accountId);
+            
+            if (!account){
+                throw new Error('Account not found');
+            }
+
+            for (let res of responses){
+                expect(res.status).toBe(201);
+            }
+
+            expect(Number(account.balance)).toBe(expectedBalance);
+        });
+
+        const invalidTestCases: InvalidDeposit[] = [
+            {
+                caseName: 'Negative amount',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: [
+                    {
+                        amount: -30,
+                        idempotencyKey: 'key-abc',
+                        expected: 400,
+                    },
+                ],
+                validRequests: 0,
+                invalidRequests: 1,
+            },
+            {
+                caseName: 'Amount 0',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: [
+                    {
+                        amount: 0,
+                        idempotencyKey: 'key-abc',
+                        expected: 400,
+                    },
+                ],
+                validRequests: 0,
+                invalidRequests: 1,
+            },
+            {
+                caseName: 'Invalid type',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: [
+                    {
+                        amount: true,
+                        idempotencyKey: 'key-abc',
+                        expected: 400,
+                    },
+                ],
+                validRequests: 0,
+                invalidRequests: 1,
+            },
+            {
+                caseName: 'Different requests with the same key',
+                userToCreate: {
+                    name: 'user1',
+                    email: 'user1@gmail.com',
+                    password: '123456',
+                    role: 'admin',
+                },
+                requests: [
+                    {
+                        amount: 30,
+                        idempotencyKey: 'key-abc',
+                    },
+                    {
+                        amount: 40,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+                validRequests: 1,
+                invalidRequests: 1,
+            },
+            {
+                caseName: 'No token',
+                requests: [
+                    {
+                        amount: 100,
+                        idempotencyKey: 'key-abc',
+                        expected: 401,
+                    }
+                ],
+                validRequests: 0,
+                invalidRequests: 1,
+            }
+        ];
+
+        
+        it.each(invalidTestCases)('$caseName', async({ userToCreate, requests, validRequests, invalidRequests }) => {
+            let user: UserWithTokenAndAccount | null = null;
+
+            const reqs = [];
+            const length = requests ? requests.length : 0;
+            
+            if (userToCreate) user = await createUser(userToCreate);
+
+            for (let i = 0; i < length; i++){
+                reqs[i] = request(app)
+                    .post(`${prefix}/deposit`)
+                    .set('Idempotency-key', requests![i].idempotencyKey);
+
+                if (user){
+                    reqs[i] = reqs[i].set('Authorization', `Bearer ${user.token}`);
+                }
+
+                reqs[i].send({ amount: requests![i].amount });
+            }
+            
+            const responses = await Promise.all(reqs);
+
+            const valid = responses.filter(res => res.status === 201);
+            const invalid = responses.filter(res => res.status !== 201);
+
+            expect(valid).toHaveLength(validRequests);
+            expect(invalid).toHaveLength(invalidRequests);
+
+            for (let i = 0; i < length; i++){
+                if (requests![i].expected) expect(responses[i].status).toBe(requests![i].expected);
+            }
+        })
+    });
+    
+    describe('POST /transfer', () => {
+        beforeEach(async() => {
+            await cleanDB();
+        });
+
+        const validTestCases: ValidTransference[] = [
+            {
+                caseName: 'Valid transference 1',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 500,
+                        expectedBalanceAfterTransaction: 200,
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 400,
+                        expectedBalanceAfterTransaction: 700,
+                    },
+                ],
+                requests: [
+                    {
+                        fromIndex: 0,
+                        toIndex: 1,
+                        amount: 200,
+                        idempotencyKey: 'key-abc',
+                    },
+                    {
+                        fromIndex: 0,
+                        toIndex: 1,
+                        amount: 100,
+                        idempotencyKey: 'key-cde',
+                    },
+                ],
+                validRequests: 2,
+                invalidRequests: 0,
+            },
+            {
+                caseName: 'Valid transference 2',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 1200,
+                        expectedBalanceAfterTransaction: 200,
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 400,
+                        expectedBalanceAfterTransaction: 1400,
+                    },
+                ],
+                requests: Array.from({ length: 10}, (_, i) => {
+                    return {
+                        fromIndex: 0,
+                        toIndex: 1,
+                        amount: 100,
+                        idempotencyKey: `key-${i}`,
+                    }
+                }),
+                validRequests: 10,
+                invalidRequests: 0,
+            },
+            {
+                caseName: 'Many transferences, only one should be done',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 100,
+                        expectedBalanceAfterTransaction: 0,
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 0,
+                        expectedBalanceAfterTransaction: 100,
+                    },
+                ],
+                requests: [
+                    {
+                        amount: 100,
+                        fromIndex: 0,
+                        toIndex: 1,
+                        idempotencyKey: 'key-abc',
+                    },
+                    ...Array.from({ length: 10 }, (_, i) => {
+                        return {
+                            amount: 100,
+                            fromIndex: 0,
+                            toIndex: 1,
+                            expected: 400,
+                            idempotencyKey: `key-${i}`,
+                        }
+                    }),
+                ],
+                validRequests: 1,
+                invalidRequests: 10,
+            },
+            {
+                caseName: 'Deadlocks should not occur',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 500,
+                        expectedBalanceAfterTransaction: 500,
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 400,
+                        expectedBalanceAfterTransaction: 400,
+                    },
+                ],
+                requests: [
+                    ...Array.from({ length: 3 }, (_, i) => {
+                        return {
+                            amount: 100,
+                            fromIndex: 0,
+                            toIndex: 1,
+                            idempotencyKey: `key-${i}`,
+                        }
+                    }),
+                    ...Array.from({ length: 3 }, (_, i) => {
+                        return {
+                            amount: 100,
+                            fromIndex: 1,
+                            toIndex: 0,
+                            idempotencyKey: `key-${i}`,
+                        }
+                    }),
+                ],
+                validRequests: 6,
+                invalidRequests: 0,
+            },
+        ]
+
+        it.each(validTestCases)('$caseName', async({
+            usersToCreate,
+            requests,
+            validRequests,
+            invalidRequests,
+        }) => {
+            const users: UserWithTokenAndAccount[] = [];
+            const reqs = [];
+            let totalBefore = 0;
+            let totalAfter = 0;
+
+            // Create test users
+            for (let i = 0; i < usersToCreate.length; i++){
+                const { name, email, password, role, initialBalance } = usersToCreate[i];
+                users[i] = await createUser({
+                    name,
+                    email,
+                    password,
+                    role,
+                }, initialBalance);
+
+                totalBefore += initialBalance ? initialBalance : 0;
+            }
+
+            // Set requests
+            for (let i = 0; i < requests.length; i++){
+                const token: string = users[requests[i].fromIndex].token;
+                const toAccountId: string = users[requests[i].toIndex].account.accountId;
+                const amount: number = requests[i].amount;
+
+                reqs[i] = request(app)
+                    .post(`${prefix}/transfer/${toAccountId}`)
+                    .set('Authorization', `Bearer ${token}`)
+                    .set('Idempotency-key', `${requests[i].idempotencyKey}`)
+                    .send({ amount });
+            }
+
+            const responses = await Promise.all(reqs);
+
+            const valid = responses.filter(res => res.status === 201);
+            const invalid = responses.filter(res => res.status !== 201);
+
+            expect(valid).toHaveLength(validRequests);
+            expect(invalid).toHaveLength(invalidRequests);
+
+            for (let i = 0; i < users.length; i++){
+                const account: AccountData | null = await getAccountById(users[i].account.accountId);
+
+                expect(account).toBeTruthy();
+
+                if (account){
+                    expect(account.balance).toBe(usersToCreate[i].expectedBalanceAfterTransaction);
+                    totalAfter += account.balance;
+                }
+            }
+
+
+            expect(totalBefore).toBe(totalAfter);
+        });
+
+        const invalidTestCases: InvalidTransference[] = [
+            {
+                caseName: 'Negative amount',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 1000,
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                    },
+                ],
+                requests: [
+                    {
+                        amount: -100,
+                        fromIndex: 0,
+                        toIndex: 1,
+                        expected: 400,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+            },
+            {
+                caseName: 'Transference to the same user',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                    },
+                ],
+                requests: [
+                    {
+                        amount: 300,
+                        fromIndex: 0,
+                        toIndex: 0,
+                        expected: 400,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+            },
+            {
+                caseName: 'Invalid type',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                    },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                    },
+                ],
+                requests: [
+                    {
+                        amount: 'Number',
+                        fromIndex: 0,
+                        toIndex: 1,
+                        expected: 400,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+            },
+            {
+                caseName: 'No token',
+                requests: [
+                    {
+                        amount: 300,
+                        fromIndex: -1,
+                        toIndex: -1,
+                        expected: 401,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+            },
+            {
+                caseName: 'Account does not exist',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 500,
+                    },
+                ],
+                requests: [
+                    {
+                        amount: 300,
+                        fromIndex: 0,
+                        toIndex: -1,
+                        expected: 404,
+                        idempotencyKey: 'key-abc',
+                    },
+                ],
+            },
+            {
+                caseName: 'No idempotency key',
+                usersToCreate: [
+                    {
+                        name: 'user1',
+                        email: 'user1@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 500,
+                    },
+                ],
+                requests: [
+                    {
+                        amount: 300,
+                        fromIndex: 0,
+                        toIndex: 0,
+                        expected: 400,
+                    },
+                ],
+            },
+        ]
+
+        it.each(invalidTestCases)('$caseName', async({
+            usersToCreate,
+            requests,
+        }) => {
+            const users: UserWithTokenAndAccount[] = [];
+            const reqs = [];
+
+            if (usersToCreate){
+                for (let i = 0; i < usersToCreate.length; i++){
+                    users[i] = await createUser(usersToCreate[i]);
+                }
+            }
+
+            for (let i = 0; i < requests.length; i++){
+                const amount: unknown = requests[i].amount;
+                const idempotencyKey: string | undefined = requests[i].idempotencyKey;
+
+                const token: string | null = requests[i].fromIndex !== -1
+                    ? users[requests[i].fromIndex].token
+                    : null;
+    
+                const accountId: string = requests[i].toIndex !== -1
+                    ? users[requests[i].toIndex].account.accountId
+                    : 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+
+                reqs[i] = request(app)
+                    .post(`${prefix}/transfer/${accountId}`);
+
+                if (token){
+                    reqs[i] = reqs[i].set('Authorization', `Bearer ${token}`);
+                }
+
+                if (idempotencyKey){
+                    reqs[i] = reqs[i].set('Idempotency-key', `${idempotencyKey}`);
+                }
+
+                if (amount){
+                    reqs[i] = reqs[i].send({ amount });
+                }
+            }
+
+            const responses = await Promise.all(reqs);
+
+            for (let i = 0; i < responses.length; i++){
+                expect (responses[i].status).toBe(requests[i].expected);
+            }
+        });
+    });
+});

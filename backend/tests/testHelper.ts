@@ -1,0 +1,45 @@
+import { Register, UserData, UserWithToken, UserWithTokenAndAccount} from '../src/models/user/userInterfaces.js';
+
+import * as userRepository from '../src/models/user/userRepository.js';
+import * as accountRepository from '../src/models/accounts/accountRepository.js';
+import * as transactionRepository from '../src/models/transactions/transactionRepository.js';
+
+import { generateToken } from '../src/utils/tokenGenerator.js'
+import { AccountData } from '../src/models/accounts/accountInterface.js';
+import bcrypt from 'bcrypt';
+import pool from '../src/config/config.js';
+import { withTransaction } from '../src/db/transactionManager.js';
+import { PoolClient } from 'pg';
+
+export const createUser = async(data: Register, initialBalance?: number): Promise<UserWithTokenAndAccount> => {
+    return withTransaction(async(client: PoolClient) => {
+        const { name, email, role, password } = data;
+    
+        const hashedPassword = await bcrypt.hash(password, 10);
+    
+        const user: UserData = await userRepository.register(client, {
+            name,
+            email,
+            role,
+            password: hashedPassword,
+        });
+    
+        const userAccount: AccountData = await accountRepository.createAccount(client, {
+            userId: user.userId,
+        });
+    
+        if (initialBalance && initialBalance >= 0){
+            await accountRepository.addBalanceToAccount(client, userAccount.accountId, initialBalance);
+        }
+    
+        const token = generateToken(user.userId, user.role || 'user');
+
+        return { ...user, token, account: userAccount}
+    });
+}
+
+export const getAccountById = async(accountId: string): Promise<AccountData | null> => {
+    const account: AccountData | null = await accountRepository.getAccountById(accountId);
+
+    return account;
+}
