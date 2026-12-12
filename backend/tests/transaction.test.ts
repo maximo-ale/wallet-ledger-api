@@ -58,8 +58,7 @@ interface InvalidDeposit {
     caseName: string,
     userToCreate?: CreateUserBefore,
     requests?: InvalidDepositRequest[],
-    validRequests: number,
-    invalidRequests: number,
+    expectedStatuses: Record<number, number>
 }
 
 interface ValidTransference {
@@ -185,8 +184,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Amount 0',
@@ -203,8 +201,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Invalid type',
@@ -221,8 +218,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Different requests with the same key',
@@ -242,8 +238,7 @@ describe('transactions', () => {
                         idempotencyKey: 'key-abc',
                     },
                 ],
-                validRequests: 1,
-                invalidRequests: 1,
+                expectedStatuses: { 201: 1, 409: 1 }
             },
             {
                 caseName: 'No token',
@@ -254,19 +249,18 @@ describe('transactions', () => {
                         expected: 401,
                     }
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 401: 1 }
             }
         ];
 
         
-        it.each(invalidTestCases)('$caseName', async({ userToCreate, requests, validRequests, invalidRequests }) => {
+        it.each(invalidTestCases)('$caseName', async({ userToCreate, requests, expectedStatuses }) => {
             let user: UserWithTokenAndAccount | null = null;
 
             const reqs = [];
             const length = requests ? requests.length : 0;
             
-            if (userToCreate) user = await createUser(userToCreate);
+            if (userToCreate) user = await createUser(userToCreate, userToCreate.initialBalance);
 
             for (let i = 0; i < length; i++){
                 reqs[i] = request(app)
@@ -282,16 +276,39 @@ describe('transactions', () => {
             
             const responses = await Promise.all(reqs);
 
-            const valid = responses.filter(res => res.status === 201);
-            const invalid = responses.filter(res => res.status !== 201);
+            const actualStatuses: Record<number, number> = {};
 
-            expect(valid).toHaveLength(validRequests);
-            expect(invalid).toHaveLength(invalidRequests);
+            for (let i = 0; i < responses.length; i++){
+                const status = responses[i].status;
 
+                actualStatuses[status] = (actualStatuses[status] ?? 0) + 1;
+            }
+
+            expect(actualStatuses).toEqual(expectedStatuses);
+            
+            if (user){
+                const account = await getAccountById(user.account.accountId);
+                let addedAmount = 0;
+
+                for (let i = 0; i < responses.length; i++){
+                    const amount = requests![i].amount;
+
+                    if (responses[i].status === 201){
+                        if (typeof amount !== 'number'){
+                            throw new Error('Unexpected successful deposit');
+                        }
+
+                        addedAmount += amount;
+                    }
+                }
+
+                expect(user.account.balance + addedAmount).toBe(account?.balance);
+            }
+            
             for (let i = 0; i < length; i++){
                 if (requests![i].expected) expect(responses[i].status).toBe(requests![i].expected);
             }
-        })
+        });
     });
     
     describe('POST /transfer', () => {
@@ -491,7 +508,9 @@ describe('transactions', () => {
             const responses = await Promise.all(reqs);
 
             const valid = responses.filter(res => res.status === 201);
-            const invalid = responses.filter(res => res.status !== 201);
+            const invalid = responses.filter(res => res.status === 400);
+
+            expect(valid.length + invalid.length).toBe(responses.length);
 
             expect(valid).toHaveLength(validRequests);
             expect(invalid).toHaveLength(invalidRequests);
@@ -547,6 +566,7 @@ describe('transactions', () => {
                         email: 'user1@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 500,
                     },
                 ],
                 requests: [
@@ -567,12 +587,14 @@ describe('transactions', () => {
                         email: 'user1@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 200,
                     },
                     {
                         name: 'user2',
                         email: 'user2@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 100,
                     },
                 ],
                 requests: [
@@ -628,12 +650,19 @@ describe('transactions', () => {
                         role: 'user',
                         initialBalance: 500,
                     },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 300,
+                    },
                 ],
                 requests: [
                     {
                         amount: 300,
                         fromIndex: 0,
-                        toIndex: 0,
+                        toIndex: 1,
                         expected: 400,
                     },
                 ],
@@ -649,7 +678,7 @@ describe('transactions', () => {
 
             if (usersToCreate){
                 for (let i = 0; i < usersToCreate.length; i++){
-                    users[i] = await createUser(usersToCreate[i]);
+                    users[i] = await createUser(usersToCreate[i], usersToCreate[i].initialBalance);
                 }
             }
 
@@ -676,15 +705,19 @@ describe('transactions', () => {
                     reqs[i] = reqs[i].set('Idempotency-key', `${idempotencyKey}`);
                 }
 
-                if (amount){
-                    reqs[i] = reqs[i].send({ amount });
-                }
+                reqs[i] = reqs[i].send({ amount });
             }
 
             const responses = await Promise.all(reqs);
 
             for (let i = 0; i < responses.length; i++){
-                expect (responses[i].status).toBe(requests[i].expected);
+                expect(responses[i].status).toBe(requests[i].expected);
+            }
+
+            for (let i = 0; i < users.length; i++){
+                const currentAccount = await getAccountById(users[i].account.accountId);
+
+                expect(currentAccount?.balance).toBe(users[i].account.balance);
             }
         });
     });

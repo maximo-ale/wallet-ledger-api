@@ -29,7 +29,13 @@ export const createUser = async(data: Register, initialBalance?: number): Promis
         });
     
         if (initialBalance && initialBalance >= 0){
-            await accountRepository.addBalanceToAccount(client, userAccount.accountId, initialBalance);
+            const updatedAccount = await accountRepository.addBalanceToAccount(
+                client,
+                userAccount.accountId,
+                initialBalance
+            );
+
+            userAccount.balance = updatedAccount.balance;
         }
     
         const token = generateToken(user.userId, user.role || 'user');
