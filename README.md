@@ -45,12 +45,12 @@ This API models the kinds of problems backend teams face in payment and wallet s
 Route -> Middleware -> Controller -> Service -> Repository -> PostgreSQL
 ```
 
-Controllers keep HTTP handling thin. Services own business rules and transaction orchestration. Repositories isolate SQL. Middleware handles authentication, authorization, validation and errors.
+Controllers keep HTTP handling thin. Services own business rules and transaction orchestration. Repositories isolate SQL. Middleware handles authentication, rate limit, authorization, validation and errors.
 
 ## Critical Backend Logic
 
 - **Deposits:** run inside a PostgreSQL transaction, require an `Idempotency-Key`, update balance and persist a successful transaction record.
-- **Transfers:** run inside a PostgreSQL transaction, lock both account rows in deterministic ID order, check funds, update both balances and write the transaction record.
+- **Transfers:** run inside a PostgreSQL transaction, lock both account rows in deterministic ID order to avoid deadlocks, check funds, update both balances and write the transaction record.
 - **Idempotency:** duplicate deposit keys return the saved completed response; duplicate or conflicting in-flight keys are rejected to avoid double processing.
 - **Retries:** transaction wrappers retry only known transient PostgreSQL failures with exponential backoff and jitter.
 
@@ -58,7 +58,7 @@ Controllers keep HTTP handling thin. Services own business rules and transaction
 
 ### Wallet Demo
 
-Lightweight frontend for manually testing deposits, transfers, transaction history and balance updates.
+Lightweight frontend for manually testing deposits, transfers and balance updates.
 
 ![Wallet demo](./docs/images/wallet-demo.png)
 
@@ -114,7 +114,7 @@ npm run test:docker
 
 Test runs should use `ENVIRONMENT=test` so the rate limiter is bypassed and the test database configuration is used.
 
-Covered behavior includes registration/login, accounts, deposits, transfers, validation errors, idempotency handling, concurrent requests and deadlock-oriented transfer scenarios.
+Covered behavior includes registration/login, accounts, deposits, transfers, validation errors, idempotency handling and deadlock-oriented transfer scenarios.
 
 <details>
 <summary>API Overview</summary>

@@ -1,0 +1,11 @@
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE USER wallet_test
+WITH PASSWORD 'test_password'
+NOSUPERUSER
+NOCREATEDB
+NOCREATEROLE;
+
+GRANT CONNECT ON DATABASE wallet_test_db TO wallet_test;
+
+GRANT USAGE, CREATE ON SCHEMA public TO wallet_test;

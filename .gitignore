@@ -15,6 +15,7 @@ frontend/.env.*
 !.env.example
 !backend/.env.example
 !backend/.env.docker.example
+!backend/.env.test.example
 !frontend/.env.example
 
 # Build outputs

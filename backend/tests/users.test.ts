@@ -76,7 +76,6 @@ describe("users", () => {
     describe("POST /register", () => {
         beforeEach(async() => {
             await cleanDB();
-            await redis.flushdb();
         });
 
         const validTestCases: ValidRegisterCase[] = [

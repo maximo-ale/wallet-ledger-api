@@ -1,0 +1,13 @@
+PORT=3000
+JWT_SECRET=example_jwt_secret
+
+PG_HOST=postgres
+PG_DATABASE=wallet_test_db
+PG_USERNAME=wallet_test
+PG_PASSWORD=test_password
+PG_PORT=5432
+
+ENVIRONMENT=test
+
+REDIS_HOST=redis
+REDIS_PORT=6379

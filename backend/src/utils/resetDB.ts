@@ -1,25 +1,66 @@
+import type { PoolClient } from 'pg';
 import pool from '../config/config.js';
+import { NotAuthorizedError } from './errors.js';
 
 export const resetDB = async() => {
-    await pool.query(`
-        DROP TABLE IF EXISTS users CASCADE;
-    `);
+    verifyEnvironment();
 
-    await pool.query(`
-        DROP TABLE IF EXISTS accounts CASCADE; 
-    `);
+    const client = await pool.connect();
 
-    await pool.query(`
-        DROP TABLE IF EXISTS transactions CASCADE;
-    `);
-
-    await pool.query(`
-        DROP TABLE IF EXISTS idempotency_keys CASCADE    
-    `);
+    try {
+        await verifyAuthorization(client);
+        
+        await client.query(`
+            DROP TABLE IF EXISTS
+                public.users,
+                public.accounts, 
+                public.transactions,
+                public.idempotency_keys  
+        `);
+    } finally {
+        client.release();
+    }
 }
 
 export const cleanDB = async() => {
-    await pool.query(`
-        TRUNCATE TABLE users, accounts, transactions, idempotency_keys CASCADE
-    `);
+    verifyEnvironment();
+
+    const client = await pool.connect();
+
+    try {
+        await verifyAuthorization(client);
+    
+        await client.query(`
+            TRUNCATE TABLE public.users, public.accounts, public.transactions, public.idempotency_keys
+        `);
+    } finally {
+        client.release();
+    }
 }
+
+const verifyAuthorization = async(client: PoolClient): Promise<void> => {
+    const errors: string[] = [];
+
+    const res = await client.query(`
+        SELECT current_database(), current_user;    
+    `);
+
+    if (res.rows[0].current_database !== "wallet_test_db"){
+        errors.push('PG_DATABASE');
+    }
+
+    if (res.rows[0].current_user !== "wallet_test"){
+        errors.push('PG_USERNAME');
+    }
+
+
+    if (errors.length > 0){
+        throw new NotAuthorizedError('Not authorized to reset database in current ' + errors.join(', '));
+    }
+}
+
+const verifyEnvironment = (): void => {
+    if (process.env.ENVIRONMENT !== "test"){
+        throw new NotAuthorizedError('Not authorized in current ENVIRONMENT');
+    }
+} 

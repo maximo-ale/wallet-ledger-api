@@ -1,0 +1,10 @@
+{
+    "private": true,
+    "scripts": {
+        "dev": "docker compose --file docker-compose.yaml up --build",
+        "dev:down": "docker compose --file docker-compose.yaml down",
+        "test": "docker compose --file docker-compose.test.yaml up --build --exit-code-from backend",
+        "test:down": "docker compose --file docker-compose.test.yaml down -v",
+        "test:fast": "docker compose --file docker-compose.test.yaml run --rm -v ./backend/src:/app/src:ro -v ./backend/tests:/app/tests:ro -v ./backend/jest.config.cjs:/app/jest.config.cjs:ro -v ./backend/tsconfig.json:/app/tsconfig.json:ro backend npm test"
+    }
+}

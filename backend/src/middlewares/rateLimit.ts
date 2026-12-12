@@ -1,9 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { redis } from '../config/redis.js';
 import { TooManyRequestsError } from '../utils/errors.js';
-import dotenv from 'dotenv';
-
-dotenv.config({quiet: true});
 
 interface RateLimitConfig {
     limit: number,
@@ -14,8 +11,7 @@ interface RateLimitConfig {
 export const rateLimit = (config: RateLimitConfig) => {
     return async(req: Request, res: Response, next: NextFunction) => {
         if (process.env.ENVIRONMENT === 'test') {
-            next();
-            return;
+            return next();
         }
 
         const { limit, window, getKey } = config;
