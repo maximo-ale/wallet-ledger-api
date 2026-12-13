@@ -2,9 +2,10 @@ import request from 'supertest';
 import app from '../src/app.js';
 import { cleanDB } from '../src/utils/resetDB.js';
 import { createTables } from '../src/utils/createTables.js';
-import { createUser, getAccountById } from './testHelper.js';
+import { createUser, getAccountById, getAllTransactions } from './testHelper.js';
 import { UserData, UserWithTokenAndAccount } from '../src/models/user/userInterfaces.js';
 import { AccountData } from '../src/models/accounts/accountInterface.js';
+import { TransactionData } from '../src/models/transactions/transactionInterface.js';
 
 type UserRole = 'user' | 'admin';
 
@@ -57,9 +58,8 @@ interface ValidDeposit {
 interface InvalidDeposit {
     caseName: string,
     userToCreate?: CreateUserBefore,
-    requests?: InvalidDepositRequest[],
-    validRequests: number,
-    invalidRequests: number,
+    requests: InvalidDepositRequest[],
+    expectedStatuses: Record<number, number>
 }
 
 interface ValidTransference {
@@ -155,6 +155,26 @@ describe('transactions', () => {
             }
 
             const responses = await Promise.all(req);
+            const successfulRequests = requests.filter((_, i) => responses[i].status === 201);
+            
+            const usedKeys = new Set<string>();
+            const uniqueRequests = successfulRequests.filter(req => {
+                if (usedKeys.has(req.idempotencyKey)){
+                    return false;
+                }
+
+                usedKeys.add(req.idempotencyKey);
+
+                return true;
+            });
+
+            const expectedTransactions = uniqueRequests.map(req => ({
+                fromAccountId: null,
+                toAccountId: user.account.accountId,
+                amount: req.amount,
+                type: 'deposit',
+                status: 'success'
+            }));
 
             const account: AccountData | null = await getAccountById(user.account.accountId);
             
@@ -167,6 +187,26 @@ describe('transactions', () => {
             }
 
             expect(Number(account.balance)).toBe(expectedBalance);
+
+            const transactions: TransactionData[] = await getAllTransactions();
+
+            const actualTransactions = transactions.map(transaction => ({
+                fromAccountId: transaction.fromAccountId,
+                toAccountId: transaction.toAccountId,
+                amount: transaction.amount,
+                type: transaction.type,
+                status: transaction.status,
+            }));
+
+            const expected = expectedTransactions.map(
+                transaction => JSON.stringify(transaction)
+            ).sort();
+
+            const actual = actualTransactions.map(
+                transaction => JSON.stringify(transaction),
+            ).sort();
+
+            expect(actual).toEqual(expected);
         });
 
         const invalidTestCases: InvalidDeposit[] = [
@@ -185,8 +225,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Amount 0',
@@ -203,8 +242,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Invalid type',
@@ -221,8 +259,7 @@ describe('transactions', () => {
                         expected: 400,
                     },
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 400: 1 }
             },
             {
                 caseName: 'Different requests with the same key',
@@ -242,8 +279,7 @@ describe('transactions', () => {
                         idempotencyKey: 'key-abc',
                     },
                 ],
-                validRequests: 1,
-                invalidRequests: 1,
+                expectedStatuses: { 201: 1, 409: 1 }
             },
             {
                 caseName: 'No token',
@@ -254,44 +290,102 @@ describe('transactions', () => {
                         expected: 401,
                     }
                 ],
-                validRequests: 0,
-                invalidRequests: 1,
+                expectedStatuses: { 401: 1 }
             }
         ];
 
         
-        it.each(invalidTestCases)('$caseName', async({ userToCreate, requests, validRequests, invalidRequests }) => {
+        it.each(invalidTestCases)('$caseName', async({ userToCreate, requests, expectedStatuses }) => {
             let user: UserWithTokenAndAccount | null = null;
 
             const reqs = [];
-            const length = requests ? requests.length : 0;
+            const length = requests.length;
             
-            if (userToCreate) user = await createUser(userToCreate);
+            if (userToCreate) user = await createUser(userToCreate, userToCreate.initialBalance);
 
             for (let i = 0; i < length; i++){
                 reqs[i] = request(app)
                     .post(`${prefix}/deposit`)
-                    .set('Idempotency-key', requests![i].idempotencyKey);
+                    .set('Idempotency-key', requests[i].idempotencyKey);
 
                 if (user){
                     reqs[i] = reqs[i].set('Authorization', `Bearer ${user.token}`);
                 }
 
-                reqs[i].send({ amount: requests![i].amount });
+                reqs[i].send({ amount: requests[i].amount });
             }
             
             const responses = await Promise.all(reqs);
+            const successfulRequests = requests.filter((_, i) => responses[i].status === 201);
+            
+            const usedKeys = new Set<string>();
+            const uniqueRequests = successfulRequests.filter(req => {
+                if (usedKeys.has(req.idempotencyKey)){
+                    return false;
+                }
 
-            const valid = responses.filter(res => res.status === 201);
-            const invalid = responses.filter(res => res.status !== 201);
+                usedKeys.add(req.idempotencyKey);
 
-            expect(valid).toHaveLength(validRequests);
-            expect(invalid).toHaveLength(invalidRequests);
+                return true;
+            });
 
-            for (let i = 0; i < length; i++){
-                if (requests![i].expected) expect(responses[i].status).toBe(requests![i].expected);
+            const expectedTransactions = uniqueRequests.map(req => ({
+                fromAccountId: null,
+                toAccountId: user?.account.accountId,
+                amount: req.amount,
+                type: 'deposit',
+                status: 'success'
+            }));
+
+            const actualStatuses: Record<number, number> = {};
+
+            for (let i = 0; i < responses.length; i++){
+                const status = responses[i].status;
+
+                actualStatuses[status] = (actualStatuses[status] ?? 0) + 1;
             }
-        })
+
+            expect(actualStatuses).toEqual(expectedStatuses);
+            
+            if (user){
+                const account = await getAccountById(user.account.accountId);
+                let addedAmount = 0;
+
+                for (const req of uniqueRequests){
+                    if (typeof req.amount !== 'number'){
+                        throw new Error('Unexpected successful deposit');
+                    }
+
+                    addedAmount += req.amount;
+                }
+
+                expect(user.account.balance + addedAmount).toBe(account?.balance);
+            }
+            
+            for (let i = 0; i < length; i++){
+                if (requests[i].expected) expect(responses[i].status).toBe(requests[i].expected);
+            }
+
+            const transactions: TransactionData[] = await getAllTransactions();
+
+            const actualTransactions = transactions.map(transaction => ({
+                fromAccountId: transaction.fromAccountId,
+                toAccountId: transaction.toAccountId,
+                amount: transaction.amount,
+                type: transaction.type,
+                status: transaction.status,
+            }));
+
+            const expected = expectedTransactions.map(
+                transaction => JSON.stringify(transaction)
+            ).sort();
+
+            const actual = actualTransactions.map(
+                transaction => JSON.stringify(transaction),
+            ).sort();
+
+            expect(actual).toEqual(expected);
+        });
     });
     
     describe('POST /transfer', () => {
@@ -490,8 +584,20 @@ describe('transactions', () => {
 
             const responses = await Promise.all(reqs);
 
+            const successfulRequests = requests.filter((_, i) => responses[i].status === 201);
+
+            const expectedTransactions = successfulRequests.map(req => ({
+                fromAccountId: users[req.fromIndex].account.accountId,
+                toAccountId: users[req.toIndex].account.accountId,
+                amount: req.amount,
+                type: 'transference',
+                status: 'success'
+            }));
+
             const valid = responses.filter(res => res.status === 201);
-            const invalid = responses.filter(res => res.status !== 201);
+            const invalid = responses.filter(res => res.status === 400);
+
+            expect(valid.length + invalid.length).toBe(responses.length);
 
             expect(valid).toHaveLength(validRequests);
             expect(invalid).toHaveLength(invalidRequests);
@@ -507,8 +613,28 @@ describe('transactions', () => {
                 }
             }
 
+            const transactions: TransactionData[] = await getAllTransactions();
 
+            expect(transactions.length).toBe(validRequests);
             expect(totalBefore).toBe(totalAfter);
+
+            const actualTransactions = transactions.map(transaction => ({
+                fromAccountId: transaction.fromAccountId,
+                toAccountId: transaction.toAccountId,
+                amount: transaction.amount,
+                type: transaction.type,
+                status: transaction.status,
+            }));
+
+            const expected = expectedTransactions.map(
+                transaction => JSON.stringify(transaction)
+            ).sort();
+
+            const actual = actualTransactions.map(
+                transaction => JSON.stringify(transaction),
+            ).sort();
+
+            expect(actual).toEqual(expected);
         });
 
         const invalidTestCases: InvalidTransference[] = [
@@ -547,6 +673,7 @@ describe('transactions', () => {
                         email: 'user1@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 500,
                     },
                 ],
                 requests: [
@@ -567,12 +694,14 @@ describe('transactions', () => {
                         email: 'user1@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 200,
                     },
                     {
                         name: 'user2',
                         email: 'user2@gmail.com',
                         password: '123456',
                         role: 'user',
+                        initialBalance: 100,
                     },
                 ],
                 requests: [
@@ -628,12 +757,19 @@ describe('transactions', () => {
                         role: 'user',
                         initialBalance: 500,
                     },
+                    {
+                        name: 'user2',
+                        email: 'user2@gmail.com',
+                        password: '123456',
+                        role: 'user',
+                        initialBalance: 300,
+                    },
                 ],
                 requests: [
                     {
                         amount: 300,
                         fromIndex: 0,
-                        toIndex: 0,
+                        toIndex: 1,
                         expected: 400,
                     },
                 ],
@@ -649,7 +785,7 @@ describe('transactions', () => {
 
             if (usersToCreate){
                 for (let i = 0; i < usersToCreate.length; i++){
-                    users[i] = await createUser(usersToCreate[i]);
+                    users[i] = await createUser(usersToCreate[i], usersToCreate[i].initialBalance);
                 }
             }
 
@@ -676,16 +812,24 @@ describe('transactions', () => {
                     reqs[i] = reqs[i].set('Idempotency-key', `${idempotencyKey}`);
                 }
 
-                if (amount){
-                    reqs[i] = reqs[i].send({ amount });
-                }
+                reqs[i] = reqs[i].send({ amount });
             }
 
             const responses = await Promise.all(reqs);
 
             for (let i = 0; i < responses.length; i++){
-                expect (responses[i].status).toBe(requests[i].expected);
+                expect(responses[i].status).toBe(requests[i].expected);
             }
+
+            for (let i = 0; i < users.length; i++){
+                const currentAccount = await getAccountById(users[i].account.accountId);
+
+                expect(currentAccount?.balance).toBe(users[i].account.balance);
+            }
+
+            const transactions: TransactionData[] = await getAllTransactions();
+
+            expect(transactions.length).toBe(0);
         });
     });
 });

@@ -29,7 +29,13 @@ export const createUser = async(data: Register, initialBalance?: number): Promis
         });
     
         if (initialBalance && initialBalance >= 0){
-            await accountRepository.addBalanceToAccount(client, userAccount.accountId, initialBalance);
+            const updatedAccount = await accountRepository.addBalanceToAccount(
+                client,
+                userAccount.accountId,
+                initialBalance
+            );
+
+            userAccount.balance = updatedAccount.balance;
         }
     
         const token = generateToken(user.userId, user.role || 'user');
@@ -43,3 +49,21 @@ export const getAccountById = async(accountId: string): Promise<AccountData | nu
 
     return account;
 }
+
+export const getAllTransactions = async () => {
+    const res = await pool.query(`
+        SELECT
+            id "transactionId",
+            from_account_id "fromAccountId",
+            to_account_id "toAccountId",
+            amount,
+            type,
+            status
+        FROM transactions;
+    `);
+
+    return res.rows.map(row => ({
+        ...row,
+        amount: Number(row.amount),
+    }));
+};
