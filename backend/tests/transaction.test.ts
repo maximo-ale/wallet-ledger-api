@@ -831,5 +831,111 @@ describe('transactions', () => {
 
             expect(transactions.length).toBe(0);
         });
+
+        it('should execute identical transfers with the same idempotency key only once', async() => {
+            const userA: UserWithTokenAndAccount = await createUser({
+                name: 'userA',
+                email: 'emailA@gmail.com',
+                password: 'passwordA',
+                role: 'user',
+            }, 300);
+
+            const userB: UserWithTokenAndAccount = await createUser({
+                name: 'userB',
+                email: 'emailB@gmail.com',
+                password: 'passwordB',
+                role: 'user',
+            }, 200);
+
+            const firstResponse = await request(app)
+                .post(`${prefix}/transfer/${userB.account.accountId}`)
+                .send({ amount: 50 })
+                .set(`Authorization`, `Bearer ${userA.token}`)
+                .set(`Idempotency-key`, `key-abc`)
+
+            const secondResponse = await request(app)
+                .post(`${prefix}/transfer/${userB.account.accountId}`)
+                .send({ amount: 50 })
+                .set(`Authorization`, `Bearer ${userA.token}`)
+                .set(`Idempotency-key`, `key-abc`)
+
+            expect(firstResponse.status).toBe(201);
+            expect(secondResponse.status).toBe(201);
+
+            const allTransactions: TransactionData[] = await getAllTransactions();
+
+            expect(allTransactions).toHaveLength(1);
+            expect(firstResponse.body.transaction.transactionId).toBe(
+                allTransactions[0].transactionId
+            );
+
+            expect(secondResponse.body.transaction.transactionId).toBe(
+                allTransactions[0].transactionId
+            );
+
+            expect(allTransactions[0].fromAccountId).toBe(userA.account.accountId);
+            expect(allTransactions[0].toAccountId).toBe(userB.account.accountId);
+            expect(allTransactions[0].amount).toBe(50);
+
+            const accountA = await getAccountById(userA.account.accountId);
+            const accountB = await getAccountById(userB.account.accountId);
+
+            expect(accountA?.balance).toBe(250);
+            expect(accountB?.balance).toBe(250);
+        });
+
+        it('should reject transfers with the same idempotency key and different recipients', async () => {
+            const userA: UserWithTokenAndAccount = await createUser({
+                name: 'userA',
+                email: 'emailA@gmail.com',
+                password: 'passwordA',
+                role: 'user',
+            }, 300);
+
+            const userB: UserWithTokenAndAccount = await createUser({
+                name: 'userB',
+                email: 'emailB@gmail.com',
+                password: 'passwordB',
+                role: 'user',
+            }, 200);
+
+            const userC: UserWithTokenAndAccount = await createUser({
+                name: 'userc',
+                email: 'emailc@gmail.com',
+                password: 'passwordc',
+                role: 'user',
+            }, 100);
+
+            const firstResponse = await request(app)
+                .post(`${prefix}/transfer/${userB.account.accountId}`)
+                .send({ amount: 50 })
+                .set(`Authorization`, `Bearer ${userA.token}`)
+                .set(`Idempotency-key`, `key-abc`)
+
+            const secondResponse = await request(app)
+                .post(`${prefix}/transfer/${userC.account.accountId}`)
+                .send({ amount: 50 })
+                .set(`Authorization`, `Bearer ${userA.token}`)
+                .set(`Idempotency-key`, `key-abc`)
+
+            expect(firstResponse.status).toBe(201);
+            expect(secondResponse.status).toBe(409);
+
+            const allTransactions: TransactionData[] = await getAllTransactions();
+
+            expect(allTransactions).toHaveLength(1);
+
+            expect(allTransactions[0].fromAccountId).toBe(userA.account.accountId);
+            expect(allTransactions[0].toAccountId).toBe(userB.account.accountId);
+            expect(allTransactions[0].amount).toBe(50);
+
+            const accountA = await getAccountById(userA.account.accountId);
+            const accountB = await getAccountById(userB.account.accountId);
+            const accountC = await getAccountById(userC.account.accountId);
+
+            expect(accountA?.balance).toBe(250);
+            expect(accountB?.balance).toBe(250);
+            expect(accountC?.balance).toBe(100);
+        });
     });
 });
