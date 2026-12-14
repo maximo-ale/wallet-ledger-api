@@ -83,6 +83,7 @@ export const transfer = async(data: TransferenceServiceData): Promise<Transactio
         const reqHash: string = hashBody({
             operation: 'transfer',
             userId,
+            toAccountId,
             amount,
         });
 
@@ -145,6 +146,8 @@ export const transfer = async(data: TransferenceServiceData): Promise<Transactio
             type: 'transference',
         });
     
+        await idempotencyRepository.completeIdempotency(client, { userId, key }, transaction);
+        
         return transaction;
     }, 3);
 }
