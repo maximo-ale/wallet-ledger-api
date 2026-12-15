@@ -2,10 +2,15 @@ import request from 'supertest';
 import app from '../src/app.js';
 import { cleanDB } from '../src/utils/resetDB.js';
 import { createTables } from '../src/utils/createTables.js';
-import { createUser, getAccountById, getAllTransactions } from './testHelper.js';
+import { createUser, getAccountById, getAllIdempotencyKeys, getAllTransactions } from './testHelper.js';
 import { UserData, UserWithTokenAndAccount } from '../src/models/user/userInterfaces.js';
 import { AccountData } from '../src/models/accounts/accountInterface.js';
 import { TransactionData } from '../src/models/transactions/transactionInterface.js';
+import { withTransaction } from '../src/db/transactionManager.js';
+import { PoolClient } from 'pg';
+import pool from '../src/config/config.js';
+import * as accountRepository from '../src/models/accounts/accountRepository.js'; 
+import * as transactionService from '../src/models/transactions/transactionService.js'; 
 
 type UserRole = 'user' | 'admin';
 
@@ -936,6 +941,109 @@ describe('transactions', () => {
             expect(accountA?.balance).toBe(250);
             expect(accountB?.balance).toBe(250);
             expect(accountC?.balance).toBe(100);
+        });
+    });
+
+    describe('Transaction rollback', () => {
+        beforeEach(async () => {
+            await cleanDB();
+        });
+
+        it('should roll back balance changes when a transaction fails', async () => {
+            const userA: UserWithTokenAndAccount = await createUser({
+                    name: 'userA',
+                    email: 'emailA@gmail.com',
+                    password: 'passwordA',
+                    role: 'user',
+                }, 300);
+
+            const forcedError = new Error('Forced error');
+            
+            await expect(
+                withTransaction(async(client: PoolClient) => {
+                    const updatedAccount = await accountRepository.addBalanceToAccount(client, userA.account.accountId, 100);
+
+                    expect(updatedAccount.balance).toBe(400);
+
+                    throw forcedError;
+                })
+            ).rejects.toBe(forcedError);
+
+            const accountAfterRollback = await getAccountById(userA.account.accountId);
+
+            expect(accountAfterRollback?.balance).toBe(300);
+        });
+
+        it('should roll back all transfer changes when idempotency completion fails', async () => {
+            const userA: UserWithTokenAndAccount = await createUser({
+                name: 'userA',
+                email: 'emailA@gmail.com',
+                password: 'passwordA',
+                role: 'user',
+            }, 300);
+
+            const userB: UserWithTokenAndAccount = await createUser({
+                name: 'userB',
+                email: 'emailB@gmail.com',
+                password: 'passwordB',
+                role: 'user',
+            }, 200);
+
+            await pool.query(`
+                ALTER TABLE idempotency_keys
+                ADD CONSTRAINT test_force_idempotency_failure
+                CHECK(status <> 'completed'); 
+            `);
+
+            try {
+                await expect(transactionService.transfer({
+                    userId: userA.userId,
+                    toAccountId: userB.account.accountId,
+                    amount: 50,
+                    key: 'key-abc',
+                })).rejects.toMatchObject({
+                    code: '23514',
+                    constraint: 'test_force_idempotency_failure',
+                });
+
+                const accountA = await getAccountById(userA.account.accountId);
+                const accountB = await getAccountById(userB.account.accountId);
+
+                expect (accountA?.balance).toBe(userA.account.balance);
+                expect (accountB?.balance).toBe(userB.account.balance);
+
+                const allTransactions = await getAllTransactions();
+                const allIdempotencyKeys = await getAllIdempotencyKeys();
+
+                expect(allTransactions).toHaveLength(0);
+                expect(allIdempotencyKeys).toHaveLength(0);
+            } finally {
+                await pool.query(`
+                    ALTER TABLE idempotency_keys
+                    DROP CONSTRAINT test_force_idempotency_failure;    
+                `);
+            }
+
+            await expect(transactionService.transfer({
+                userId: userA.userId,
+                toAccountId: userB.account.accountId,
+                amount: 50,
+                key: 'key-abc',
+            })).resolves.toBeDefined();
+
+            const accountA = await getAccountById(userA.account.accountId);
+            const accountB = await getAccountById(userB.account.accountId);
+
+            expect (accountA?.balance).toBe(userA.account.balance - 50);
+            expect (accountB?.balance).toBe(userB.account.balance + 50);
+
+            const allTransactions = await getAllTransactions();
+            const allIdempotencyKeys = await getAllIdempotencyKeys();
+
+            expect(allTransactions).toHaveLength(1);
+            expect(allIdempotencyKeys).toHaveLength(1);
+
+            expect(allIdempotencyKeys[0].status).toBe('completed');
         });
     });
 });
