@@ -3,6 +3,7 @@ import { Register, UserData, UserWithToken, UserWithTokenAndAccount} from '../sr
 import * as userRepository from '../src/models/user/userRepository.js';
 import * as accountRepository from '../src/models/accounts/accountRepository.js';
 import * as transactionRepository from '../src/models/transactions/transactionRepository.js';
+import type { IdempotencyData } from '../src/models/idempotency/idempotencyInterface.js';
 
 import { generateToken } from '../src/utils/tokenGenerator.js'
 import { AccountData } from '../src/models/accounts/accountInterface.js';
@@ -66,4 +67,21 @@ export const getAllTransactions = async () => {
         ...row,
         amount: Number(row.amount),
     }));
+};
+
+export const getAllIdempotencyKeys = async (): Promise<IdempotencyData[]> => {
+    const res = await pool.query(`
+        SELECT
+            id "idempotencyId",
+            user_id "userId",
+            key,
+            req_hash "reqHash",
+            req_body "body",
+            created_at "createdAt",
+            updated_at "updatedAt",
+            status
+        FROM idempotency_keys;
+    `);
+
+    return res.rows;
 };
