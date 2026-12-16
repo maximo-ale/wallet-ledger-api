@@ -7,7 +7,7 @@ const RETRYABLE_POSTGRES_ERRORS = new Set([
     '55P03',
 ]);
 
-export const isRetrayableError = (error: unknown): boolean => {
+export const isRetryableError = (error: unknown): boolean => {
     if (typeof error === 'object' && error !== null && 'code' in error){
         const pgError = error as { code: string };
 
@@ -33,7 +33,7 @@ export const withRetry = async <T>(operation: () => Promise<T>, attempts: number
         } catch (err) {
             lastError = err;
 
-            const retry: boolean = isRetrayableError(lastError);
+            const retry: boolean = isRetryableError(lastError);
 
             if (i === attempts || !retry){
                 throw err;
