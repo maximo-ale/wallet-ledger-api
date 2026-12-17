@@ -1,0 +1,61 @@
+name: wallet-e2e
+
+services:
+    test-runner:
+        build:
+          context: ./backend
+          dockerfile: Dockerfile
+        command: npm test -- --selectProjects e2e
+        environment:
+          API_BASE_URL: 'http://api:3000'
+        depends_on:
+          api:
+            condition: service_healthy
+    api:
+        build:
+          context: ./backend
+          dockerfile: Dockerfile
+        command: npx tsx ./src/server.ts
+        env_file:
+          - ./backend/.env.test
+        depends_on:
+          postgres:
+            condition: service_healthy 
+          redis:
+            condition: service_healthy
+        healthcheck:
+          test:
+            - CMD
+            - node
+            - -e
+            - "fetch('http://127.0.0.1:3000/api/account/me').then(res => process.exit(res.status === 401 ? 0 : 1)).catch(() => process.exit(1))"
+          interval: 5s
+          timeout: 3s
+          retries: 5
+          start_period: 1s
+
+    postgres:
+        image: postgres:16-alpine
+        environment:
+          POSTGRES_USER: postgres_test
+          POSTGRES_PASSWORD: postgres_test
+          POSTGRES_DB: wallet_test_db
+        volumes:
+          - ./init-test.sql:/docker-entrypoint-initdb.d/init-test.sql:ro
+        healthcheck:
+          test: 'PGPASSWORD=test_password psql -h postgres -U wallet_test -d wallet_test_db -w -c "SELECT 1"'
+          interval: 5s
+          timeout: 3s
+          retries: 5
+          start_period: 10s
+        tmpfs:
+          - /var/lib/postgresql/data
+
+    redis:
+        image: redis:7-alpine
+        healthcheck:
+          test: redis-cli ping
+          interval: 5s
+          timeout: 3s
+          retries: 5
+          start_period: 10s

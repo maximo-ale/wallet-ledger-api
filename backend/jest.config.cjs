@@ -27,8 +27,16 @@ module.exports = {
             testMatch: [
                 '**/tests/**/*.test.ts',
                 '!**/tests/**/*.unit.test.ts',
+                '!**/tests/**/*.e2e.test.ts',
             ],
             setupFilesAfterEnv: ['<rootDir>/tests/testSetup.ts'],
+        },
+        {
+            ...commonConfig,
+            displayName: 'e2e',
+            testMatch: [
+                '**/tests/**/*.e2e.test.ts',
+            ],
         },
     ],
 };
