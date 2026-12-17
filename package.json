@@ -3,8 +3,10 @@
     "scripts": {
         "dev": "docker compose --file docker-compose.yaml up --build",
         "dev:down": "docker compose --file docker-compose.yaml down",
-        "test": "docker compose --file docker-compose.test.yaml up --build --exit-code-from backend",
+        "test": "docker compose -- --selectProjects unit integration --file docker-compose.test.yaml up --build --exit-code-from backend",
         "test:down": "docker compose --file docker-compose.test.yaml down -v",
-        "test:fast": "docker compose --file docker-compose.test.yaml run --rm -v ./backend/src:/app/src:ro -v ./backend/tests:/app/tests:ro -v ./backend/jest.config.cjs:/app/jest.config.cjs:ro -v ./backend/tsconfig.json:/app/tsconfig.json:ro backend npm test"
+        "test:fast": "docker compose --file docker-compose.test.yaml run --rm -v ./backend/src:/app/src:ro -v ./backend/tests:/app/tests:ro -v ./backend/jest.config.cjs:/app/jest.config.cjs:ro -v ./backend/tsconfig.json:/app/tsconfig.json:ro backend npm test -- --selectProjects unit integration",
+        "test:e2e": "docker compose -f docker-compose.e2e.yaml up --build --exit-code-from test-runner",
+        "test:e2e:down": "docker compose -f docker-compose.e2e.yaml down -v"
     }
 }
