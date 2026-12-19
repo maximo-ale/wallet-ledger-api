@@ -13,9 +13,7 @@ export const register = async(data: Register): Promise<UserWithTokenAndAccount> 
     return withTransaction(async(client: PoolClient) => {
         const { name, email, password } = data;
     
-        let { role } = data;
-    
-        if (!role) role = 'user';
+        const role = 'user';
     
         const hashedPassword: string = await bcrypt.hash(password, 10);
     
@@ -30,7 +28,7 @@ export const register = async(data: Register): Promise<UserWithTokenAndAccount> 
 
         const userAccount: AccountData = await accountRepository.createAccount(client, {userId: newUser.userId});
         
-        const token = generateToken(newUser.userId, role || 'user');
+        const token = generateToken(newUser.userId, role);
     
         return {...newUser, token, account: userAccount};
     });
