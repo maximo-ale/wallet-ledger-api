@@ -37,7 +37,7 @@ router.post('/login',
     login
 );
 
-router.get('/all', auth, findAllUsers);
+router.get('/all', auth, admin, findAllUsers);
 router.delete<{userId: string}>('/:userId', auth, admin, validate(userIdSchema, 'params'), deleteUser);
     
 export default router;

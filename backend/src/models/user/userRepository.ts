@@ -35,9 +35,9 @@ export const findUserByNameOrEmail = async (nameOrEmail: string): Promise<UserDa
     return res.rows[0];
 }
 
-export const findAllUsers = async(): Promise<UserDataWithPassword[]> => {
+export const findAllUsers = async(): Promise<UserData[]> => {
     const res = await pool.query(`
-        SELECT *
+        SELECT id "userId", name, email, role
         FROM users
         WHERE deleted_at IS NULL
     `);

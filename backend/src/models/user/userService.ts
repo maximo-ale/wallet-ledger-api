@@ -53,8 +53,8 @@ export const login = async(data: Login): Promise<string> => {
     return token;
 } 
 
-export const getAllUsers = async() => {
-    const allUsers: UserDataWithPassword[] = await userRepository.findAllUsers();
+export const getAllUsers = async(): Promise<UserData[]> => {
+    const allUsers: UserData[] = await userRepository.findAllUsers();
 
     return allUsers;
 }

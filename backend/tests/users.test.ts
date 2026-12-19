@@ -75,6 +75,62 @@ describe("users", () => {
         await createTables();
     });
     
+    describe("GET /all", () => {
+        beforeEach(async() => {
+            await cleanDB();
+        });
+
+        it('rejects requests without a token', async() => {
+            const res = await request(app).get(`${prefix}/all`);
+
+            expect(res.status).toBe(401);
+            expect(res.body).not.toHaveProperty('allUsers');
+        });
+
+        it('rejects authenticated non-admin users', async() => {
+            const user = await createUser({
+                name: 'user1',
+                email: 'user1@gmail.com',
+                password: '123456',
+                role: 'user',
+            });
+
+            const res = await request(app)
+                .get(`${prefix}/all`)
+                .set('Authorization', `Bearer ${user.token}`);
+
+            expect(res.status).toBe(403);
+            expect(res.body).not.toHaveProperty('allUsers');
+        });
+
+        it('returns only safe user fields to admins', async() => {
+            const admin = await createUser({
+                name: 'admin1',
+                email: 'admin1@gmail.com',
+                password: '123456',
+                role: 'admin',
+            });
+            const user = await createUser({
+                name: 'user1',
+                email: 'user1@gmail.com',
+                password: '123456',
+                role: 'user',
+            });
+
+            const res = await request(app)
+                .get(`${prefix}/all`)
+                .set('Authorization', `Bearer ${admin.token}`);
+
+            expect(res.status).toBe(200);
+            expect(res.body.allUsers).toHaveLength(2);
+            expect(res.body.allUsers).toEqual(expect.arrayContaining(
+                [admin, user].map(({ userId, name, email, role }) => ({
+                    userId, name, email, role,
+                }))
+            ));
+        });
+    });
+
     describe("POST /register", () => {
         beforeEach(async() => {
             await cleanDB();
