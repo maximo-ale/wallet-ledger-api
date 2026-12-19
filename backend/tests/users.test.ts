@@ -4,6 +4,8 @@ import { createTables } from '../src/utils/createTables.js';
 import { cleanDB } from '../src/utils/resetDB.js';
 import { createUser } from './testHelper.js';
 import { redis } from '../src/config/redis.js';
+import pool from '../src/config/config.js';
+import JWT from 'jsonwebtoken';
 const prefix = `/api/user`;
 
 type UserRole = 'user' | 'admin';
@@ -80,7 +82,7 @@ describe("users", () => {
 
         const validTestCases: ValidRegisterCase[] = [
             {
-                caseName: 'Full info',
+                caseName: 'Supplying admin role still creates a user',
                 requests: [
                     {
                         name: 'user1',
@@ -128,7 +130,14 @@ describe("users", () => {
             expect(invalid.length).toBe(invalidRequests);
 
             for (let i = 0; i < requests.length; i++){
-                expect(responses[i].body.role).toBe(requests[i].role ?? 'user');
+                expect(responses[i].body.role).toBe('user');
+
+                const storedUser = await pool.query(`
+                    SELECT role FROM users WHERE id = $1`
+                , [responses[i].body.userId]);
+
+                expect(storedUser.rows[0].role).toBe('user');
+                expect(JWT.verify(responses[i].body.token, process.env.JWT_SECRET!)).toMatchObject({ role: 'user' });
                 expect(responses[i].body.account.balance).toBe(0);
             }
         });
