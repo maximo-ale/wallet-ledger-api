@@ -15,7 +15,8 @@ export const resetDB = async() => {
                 public.users,
                 public.accounts, 
                 public.transactions,
-                public.idempotency_keys  
+                public.idempotency_keys,
+                public.refresh_token_sessions
         `);
     } finally {
         client.release();
@@ -31,7 +32,7 @@ export const cleanDB = async() => {
         await verifyAuthorization(client);
     
         await client.query(`
-            TRUNCATE TABLE public.users, public.accounts, public.transactions, public.idempotency_keys
+            TRUNCATE TABLE public.users, public.accounts, public.transactions, public.idempotency_keys, public.refresh_token_sessions
         `);
     } finally {
         client.release();
@@ -63,4 +64,4 @@ const verifyEnvironment = (): void => {
     if (process.env.ENVIRONMENT !== "test"){
         throw new NotAuthorizedError('Not authorized in current ENVIRONMENT');
     }
-} 
+}

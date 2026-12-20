@@ -2,7 +2,7 @@ import express from 'express';
 import { Request } from 'express';
 
 const router = express.Router();
-import { deleteUser, findAllUsers, login, register } from './userController.js';
+import { deleteUser, findAllUsers, login, logout, refresh, register } from './userController.js';
 import { loginSchema, registerSchema, userIdSchema } from './userSchemas.js';
 import { validate } from '../../middlewares/validateRequest.js';
 import { admin, auth } from '../../middlewares/authMiddleware.js';
@@ -36,6 +36,9 @@ router.post('/login',
     }),
     login
 );
+
+router.post('/refresh', refresh);
+router.post('/logout', logout);
 
 router.get('/all', auth, admin, findAllUsers);
 router.delete<{userId: string}>('/:userId', auth, admin, validate(userIdSchema, 'params'), deleteUser);

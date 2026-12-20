@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { myAccount } from '../api/accounts';
+import { refreshAccessToken } from '../api/apiClient';
+import { logout } from '../api/auth';
+import { getAccessToken, setAccessToken, subscribeToAccessToken } from '../api/tokenStore';
 import type { DemoSetupDetails, DemoSetupResult } from '../api/demoSetup';
 import type { Account, UserWithTokenAndAccount } from '../api/interfaces';
 import { AccountPanel } from '../components/app/AccountPanel';
@@ -14,16 +17,9 @@ import { Alert } from '../components/ui/Alert';
 import { Button } from '../components/ui/Button';
 import { getRequestErrorMessage } from '../utils/requestErrorHandler';
 
-const TOKEN_STORAGE_KEY = 'digital-wallet-api-token';
 const DEMO_SETUP_STORAGE_KEY = 'digital-wallet-api-demo-setup';
 
 type ActiveSection = 'wallet' | 'history' | 'lab';
-
-const getStoredToken = (): string | null => {
-    if (typeof window === 'undefined') return null;
-
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
-};
 
 const isDemoUserDetails = (value: unknown): value is DemoSetupDetails['sender'] => (
     typeof value === 'object' &&
@@ -61,29 +57,32 @@ const getStoredDemoSetup = (): DemoSetupDetails | null => {
 };
 
 export const AppPage = () => {
-    const storedToken = getStoredToken();
+    const token = useSyncExternalStore(subscribeToAccessToken, getAccessToken);
     const [account, setAccount] = useState<Account | null>(null);
     const [accountError, setAccountError] = useState('');
-    const [accountLoading, setAccountLoading] = useState(Boolean(storedToken));
+    const [accountLoading, setAccountLoading] = useState(Boolean(token));
     const [activeSection, setActiveSection] = useState<ActiveSection>('wallet');
     const [demoSetup, setDemoSetup] = useState<DemoSetupDetails | null>(() => getStoredDemoSetup());
     const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
     const [sessionMessage, setSessionMessage] = useState('');
-    const [token, setToken] = useState<string | null>(storedToken);
+    const [logoutError, setLogoutError] = useState('');
+    const [loggingOut, setLoggingOut] = useState(false);
+    const [restoringSession, setRestoringSession] = useState(() => !getAccessToken());
+
+    useEffect(() => {
+        let ignore = false;
+        const restoration = getAccessToken() ? Promise.resolve() : refreshAccessToken();
+        void restoration.then(() => {
+            if (!ignore) setRestoringSession(false);
+        });
+        return () => { ignore = true; };
+    }, []);
 
     const isAuthenticated = Boolean(token);
 
     const persistToken = (nextToken: string | null) => {
-        setToken(nextToken);
-
-        if (!nextToken) {
-            setAccountLoading(false);
-            window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-            return;
-        }
-
-        setAccountLoading(true);
-        window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
+        setAccessToken(nextToken);
+        setAccountLoading(Boolean(nextToken));
     };
 
     const persistDemoSetup = (details: DemoSetupDetails) => {
@@ -172,13 +171,23 @@ export const AppPage = () => {
         setSessionMessage('');
     };
 
-    const handleLogout = () => {
-        persistToken(null);
-        clearDemoSetup();
-        setAccount(null);
-        setAccountError('');
-        setHistoryRefreshKey((current) => current + 1);
-        setSessionMessage('Session cleared.');
+    const handleLogout = async() => {
+        if (loggingOut) return;
+        setLoggingOut(true);
+        setLogoutError('');
+        try {
+            await logout();
+            persistToken(null);
+            clearDemoSetup();
+            setAccount(null);
+            setAccountError('');
+            setHistoryRefreshKey((current) => current + 1);
+            setSessionMessage('Session cleared.');
+        } catch (err) {
+            setLogoutError(getRequestErrorMessage(err));
+        } finally {
+            setLoggingOut(false);
+        }
     };
 
     const handleWalletMutation = async() => {
@@ -189,6 +198,10 @@ export const AppPage = () => {
     const sessionStatusCopy = demoSetup
         ? 'Demo session active. Deposit funds, then transfer to the prepared recipient.'
         : 'Session active. Deposit funds, then transfer to a recipient account.';
+
+    if (restoringSession) {
+        return <main className="app-shell"><Alert>Restoring session...</Alert></main>;
+    }
 
     return (
         <main className="app-shell">
@@ -244,6 +257,7 @@ export const AppPage = () => {
                     ) : null}
 
                     <Alert variant="success">{sessionMessage}</Alert>
+                    <Alert variant="error">{logoutError}</Alert>
 
                     {!isAuthenticated ? (
                         <section className="section-block section-block--compact" aria-labelledby="auth-heading">
@@ -268,7 +282,7 @@ export const AppPage = () => {
                                         {demoSetup ? <span>Recipient: demo recipient selected</span> : null}
                                     </div>
                                 </div>
-                                <Button onClick={handleLogout} type="button" variant="ghost">
+                                <Button isLoading={loggingOut} onClick={handleLogout} type="button" variant="ghost">
                                     Log out / reset
                                 </Button>
                                 {demoSetup ? (

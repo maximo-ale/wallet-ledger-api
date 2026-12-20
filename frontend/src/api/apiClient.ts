@@ -1,4 +1,5 @@
 import type { BackendError, ValidationError } from './interfaces';
+import { getAccessToken, getSessionVersion, setAccessToken } from './tokenStore';
 
 export const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api';
 
@@ -9,6 +10,7 @@ export interface RequestOptions {
     body?: unknown;
     idempotencyKey?: string;
     token?: string;
+    credentials?: RequestCredentials;
 }
 
 export interface RawApiResponse<T = unknown> {
@@ -59,8 +61,8 @@ const toErrorCode = (value: unknown, fallback: number): string | number => {
     return fallback;
 };
 
-export const apiRequestRaw = async<T = unknown>(path: string, options: RequestOptions): Promise<RawApiResponse<T>> => {
-    const { method, body, idempotencyKey, token } = options;
+const sendRequest = async<T = unknown>(path: string, options: RequestOptions): Promise<RawApiResponse<T>> => {
+    const { method, body, idempotencyKey, token = getAccessToken(), credentials } = options;
     const headers: HeadersInit = {};
 
     if (body !== undefined) {
@@ -78,6 +80,7 @@ export const apiRequestRaw = async<T = unknown>(path: string, options: RequestOp
     const res = await fetch(`${API_URL}${path}`, {
         method,
         headers,
+        credentials,
         body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
@@ -89,6 +92,50 @@ export const apiRequestRaw = async<T = unknown>(path: string, options: RequestOp
         status: res.status,
     };
 }
+
+let refreshRequest: Promise<string | null> | null = null;
+
+export const refreshAccessToken = (): Promise<string | null> => {
+    if (refreshRequest) return refreshRequest;
+
+    const sessionVersion = getSessionVersion();
+    refreshRequest = (async() => {
+        try {
+            const response = await sendRequest<string>('/user/refresh', {
+                method: 'POST',
+                credentials: 'include',
+            });
+            if (!response.ok || typeof response.data !== 'string' || !response.data) {
+                throw new Error('Session renewal failed');
+            }
+            if (getSessionVersion() === sessionVersion) setAccessToken(response.data, true);
+        } catch {
+            if (getSessionVersion() === sessionVersion) setAccessToken(null);
+        } finally {
+            refreshRequest = null;
+        }
+        return getAccessToken();
+    })();
+
+    return refreshRequest;
+};
+
+export const apiRequestRaw = async<T = unknown>(path: string, options: RequestOptions): Promise<RawApiResponse<T>> => {
+    const sessionVersion = getSessionVersion();
+    const token = options.token ?? getAccessToken();
+    const canRenew = Boolean(token) && token === getAccessToken() &&
+        !['/user/login', '/user/register', '/user/refresh', '/user/logout'].includes(path);
+    const response = await sendRequest<T>(path, { ...options, token: token ?? undefined });
+    if (response.status !== 401 || !canRenew || getSessionVersion() !== sessionVersion) return response;
+
+    // A concurrent request may already have renewed or cleared this session.
+    const renewedToken = getAccessToken() === token ? await refreshAccessToken() : getAccessToken();
+    if (!renewedToken || getSessionVersion() !== sessionVersion) return response;
+
+    const retry = await sendRequest<T>(path, { ...options, token: renewedToken });
+    if (retry.status === 401 && getAccessToken() === renewedToken) setAccessToken(null);
+    return retry;
+};
 
 export const apiRequest = async<T>(path: string, options: RequestOptions): Promise<T> => {
     const { data, ok, status } = await apiRequestRaw(path, options);
