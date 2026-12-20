@@ -8,6 +8,7 @@ import accountRoutes from './models/accounts/accountRoutes.js';
 import transactionRoutes from './models/transactions/transactionRoutes.js';
 
 const app = express();
+const trustedOrigin = 'http://localhost:5173';
 
 const allowedHeaders: string[] = [
     'Authorization',
@@ -15,8 +16,19 @@ const allowedHeaders: string[] = [
     'Idempotency-key',
 ];
 
+// CORS alone does not prevent requests from changing cookie-authenticated state.
+app.use((req, res, next) => {
+    const origin = req.get('Origin');
+    if ((origin !== undefined && origin !== trustedOrigin) ||
+        (origin === undefined && req.get('Sec-Fetch-Site') === 'cross-site')) {
+        return res.status(403).json({ message: 'Untrusted origin' });
+    }
+    next();
+});
+
 app.use(cors({
-    origin: 'http://localhost:5173',
+    origin: (origin, callback) => callback(null, origin === trustedOrigin),
+    credentials: true,
     allowedHeaders,
 }))
 

@@ -24,7 +24,7 @@ export const findUserByNameOrEmail = async (nameOrEmail: string): Promise<UserDa
     const res = await pool.query(`
         SELECT id "userId", name, email, role, password_hash "password"
         FROM users
-        WHERE name = $1 OR email = $1
+        WHERE (name = $1 OR email = $1)
         AND deleted_at IS NULL;  
     `, [nameOrEmail]);
 

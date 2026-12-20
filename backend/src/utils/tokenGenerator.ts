@@ -3,6 +3,6 @@ import dotenv from 'dotenv';
 
 dotenv.config({quiet: true});
 
-export const generateToken = (userId: string, role: 'user' | 'admin'): string => {
-    return JWT.sign({userId, role}, process.env.JWT_SECRET!, { expiresIn: '10000h'});
+export const generateToken = (userId: string, role: 'user' | 'admin', familyId: string): string => {
+    return JWT.sign({userId, role, familyId}, process.env.JWT_SECRET!, { expiresIn: '15m'});
 }

@@ -2,17 +2,19 @@ import { Register, UserData, UserWithToken, UserWithTokenAndAccount} from '../sr
 
 import * as userRepository from '../src/models/user/userRepository.js';
 import * as accountRepository from '../src/models/accounts/accountRepository.js';
+import * as refreshTokenRepository from '../src/models/refreshTokens/refreshTokenRepository.js';
 import * as transactionRepository from '../src/models/transactions/transactionRepository.js';
 import type { IdempotencyData } from '../src/models/idempotency/idempotencyInterface.js';
 
 import { generateToken } from '../src/utils/tokenGenerator.js'
 import { AccountData } from '../src/models/accounts/accountInterface.js';
 import bcrypt from 'bcrypt';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import pool from '../src/config/config.js';
 import { withTransaction } from '../src/db/transactionManager.js';
 import { PoolClient } from 'pg';
 
-export const createUser = async(data: Register, initialBalance?: number): Promise<UserWithTokenAndAccount> => {
+export const createUser = async(data: Register, initialBalance?: number, withSession = true): Promise<UserWithTokenAndAccount> => {
     return withTransaction(async(client: PoolClient) => {
         const { name, email, role, password } = data;
     
@@ -39,7 +41,16 @@ export const createUser = async(data: Register, initialBalance?: number): Promis
             userAccount.balance = updatedAccount.balance;
         }
     
-        const token = generateToken(user.userId, user.role || 'user');
+        const familyId = randomUUID();
+        if (withSession) {
+            await refreshTokenRepository.createSession(client, {
+                userId: user.userId, familyId,
+                familyExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+                tokenHash: createHash('sha256').update(randomBytes(32)).digest('hex'),
+                expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            });
+        }
+        const token = generateToken(user.userId, user.role || 'user', familyId);
 
         return { ...user, token, account: userAccount}
     });

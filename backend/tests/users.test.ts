@@ -6,6 +6,7 @@ import { createUser } from './testHelper.js';
 import { redis } from '../src/config/redis.js';
 import pool from '../src/config/config.js';
 import JWT from 'jsonwebtoken';
+import { createHash } from 'node:crypto';
 const prefix = `/api/user`;
 
 type UserRole = 'user' | 'admin';
@@ -193,8 +194,50 @@ describe("users", () => {
                 , [responses[i].body.userId]);
 
                 expect(storedUser.rows[0].role).toBe('user');
-                expect(JWT.verify(responses[i].body.token, process.env.JWT_SECRET!)).toMatchObject({ role: 'user' });
+                const claims = JWT.verify(responses[i].body.token, process.env.JWT_SECRET!) as JWT.JwtPayload;
+                expect(claims).toMatchObject({ userId: responses[i].body.userId, role: 'user' });
+                expect(claims.exp! - claims.iat!).toBe(15 * 60);
+                const cookie = responses[i].get('Set-Cookie')![0];
+                const refreshToken = cookie.split(';')[0].split('=')[1];
+                const stored = await pool.query('SELECT * FROM refresh_token_sessions WHERE token_hash = $1', [
+                    createHash('sha256').update(refreshToken).digest('hex'),
+                ]);
+                expect(stored.rows).toHaveLength(1);
+                expect(stored.rows[0]).toMatchObject({
+                    user_id: responses[i].body.userId, family_id: claims.familyId,
+                    consumed_at: null, revoked_at: null,
+                });
+                expect(stored.rows[0].expires_at.getTime()).toBeGreaterThan(Date.now());
+                expect(cookie).toContain(`Expires=${stored.rows[0].expires_at.toUTCString()}`);
+                expect(cookie).toContain('HttpOnly');
+                expect(cookie).toContain('SameSite=Strict');
+                expect(cookie).toContain('Path=/api/user');
+                expect(responses[i].body).not.toHaveProperty('refreshToken');
+                expect(responses[i].body).not.toHaveProperty('refreshTokenExpiresAt');
+                expect(responses[i].text).not.toContain(refreshToken);
                 expect(responses[i].body.account.balance).toBe(0);
+                const refreshed = await request(app).post(`${prefix}/refresh`).set('Cookie', cookie.split(';')[0]);
+                expect(refreshed.status).toBe(200);
+                expect(JWT.verify(refreshed.body, process.env.JWT_SECRET!)).toMatchObject({
+                    userId: responses[i].body.userId, familyId: claims.familyId, role: 'user',
+                });
+            }
+        });
+
+        it('rolls back the user, account, and session if access token generation fails', async () => {
+            const secret = process.env.JWT_SECRET;
+            try {
+                delete process.env.JWT_SECRET;
+                const res = await request(app).post(`${prefix}/register`).send({
+                    name: 'user1', email: 'user1@gmail.com', password: '123456',
+                });
+                expect(res.status).toBe(500);
+                expect(res.get('Set-Cookie')).toBeUndefined();
+                for (const table of ['users', 'accounts', 'refresh_token_sessions']) {
+                    expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+                }
+            } finally {
+                if (secret !== undefined) process.env.JWT_SECRET = secret;
             }
         });
         
@@ -278,6 +321,22 @@ describe("users", () => {
             await cleanDB(); 
         });
 
+        it.each(['name', 'email'] as const)('rejects a deleted user logging in by %s', async field => {
+            const user = await createUser({
+                name: 'deleted-user', email: 'deleted@example.com', password: '123456', role: 'user',
+            }, undefined, false);
+            await pool.query('UPDATE users SET deleted_at = NOW() WHERE id = $1', [user.userId]);
+
+            const res = await request(app).post(`${prefix}/login`).send({
+                nameOrEmail: user[field], password: '123456',
+            });
+
+            expect(res.status).toBe(400);
+            expect(res.body.message).toBe('Invalid credentials');
+            expect(res.get('Set-Cookie')).toBeUndefined();
+            expect((await pool.query('SELECT * FROM refresh_token_sessions')).rows).toHaveLength(0);
+        });
+
         const validTestCases: ValidLoginCase[] = [
             {
                 caseName: 'Successful login by name',
@@ -310,7 +369,7 @@ describe("users", () => {
         ];
 
         it.each(validTestCases)('$caseName', async({ body, createUserBefore, expected }) => {
-            await createUser(createUserBefore);
+            const user = await createUser(createUserBefore, undefined, false);
 
             const { name, email } = body;
 
@@ -325,6 +384,32 @@ describe("users", () => {
                 .send({...body, nameOrEmail})
 
             expect(res.status).toBe(expected);
+            expect(typeof res.body).toBe('string');
+            const claims = JWT.verify(res.body, process.env.JWT_SECRET!) as JWT.JwtPayload;
+            expect(claims).toMatchObject({
+                userId: user.userId, role: createUserBefore.role,
+            });
+            expect(claims.exp! - claims.iat!).toBe(15 * 60);
+            const [cookie] = res.get('Set-Cookie')!;
+            const refreshToken = cookie.split(';')[0].split('=')[1];
+            expect(refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+            expect(cookie).toContain('HttpOnly');
+            expect(cookie).toContain('SameSite=Strict');
+            expect(cookie).toContain('Path=/api/user');
+            expect(cookie).not.toContain('Domain=');
+            const stored = await pool.query('SELECT * FROM refresh_token_sessions');
+            expect(stored.rows).toHaveLength(1);
+            expect(stored.rows[0]).toMatchObject({
+                user_id: user.userId,
+                family_id: claims.familyId,
+                token_hash: createHash('sha256').update(refreshToken).digest('hex'),
+                consumed_at: null,
+                revoked_at: null,
+            });
+            expect(stored.rows[0].expires_at.getTime()).toBeGreaterThan(Date.now());
+            expect(cookie).toContain(`Expires=${stored.rows[0].expires_at.toUTCString()}`);
+            expect(JSON.stringify(stored.rows)).not.toContain(refreshToken);
+            expect(res.text).not.toContain(refreshToken);
         });
 
         const invalidTestCases: InvalidLoginCase[] = [
@@ -353,7 +438,7 @@ describe("users", () => {
         ];
 
         it.each(invalidTestCases)('$caseName', async({ body, createUserBefore, expected}) => {
-            if (createUserBefore) await createUser(createUserBefore);
+            if (createUserBefore) await createUser(createUserBefore, undefined, false);
 
             let name, email;
 
@@ -372,6 +457,8 @@ describe("users", () => {
                 .send({...body, nameOrEmail});
 
             expect(res.status).toBe(expected);
+            expect(res.get('Set-Cookie')).toBeUndefined();
+            expect((await pool.query('SELECT * FROM refresh_token_sessions')).rows).toHaveLength(0);
         })
     });
 });
