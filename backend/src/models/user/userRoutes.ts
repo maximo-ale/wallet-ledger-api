@@ -13,12 +13,7 @@ router.post('/register',
     rateLimit({
         limit: 10,
         window: 60 * 5,
-        getKey: (req: Request) => {
-            const ip: string = req.ip ?? 'unknown-ip';
-            const email: string = req.body.email;
-
-            return `auth:register:${ip}:${email}`;
-        }
+        getKey: (req: Request) => `auth:register:${req.ip ?? 'unknown-ip'}`,
     }),
     register
 );
